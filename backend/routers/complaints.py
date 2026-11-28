@@ -1,8 +1,9 @@
 import math
 import uuid
 import os
+import re
 from datetime import datetime, timezone, timedelta
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form
 from sqlalchemy.orm import Session
@@ -12,6 +13,8 @@ from database import get_db
 import models
 import schemas
 import auth
+import storage
+import media_processor
 
 router = APIRouter(prefix="/complaints", tags=["complaints"])
 
@@ -73,6 +76,82 @@ def haversine_distance(lat1, lng1, lat2, lng2) -> float:
     return 2 * EARTH_RADIUS_M * math.asin(math.sqrt(a))
 
 
+def compute_text_similarity(s1: str, s2: str) -> float:
+    """
+    Computes text similarity using token-level Jaccard similarity
+    and character 3-gram overlap.
+    """
+    if not s1 or not s2:
+        return 0.0
+    t1 = set(re.findall(r'\b[a-z0-9]{3,}\b', s1.lower()))
+    t2 = set(re.findall(r'\b[a-z0-9]{3,}\b', s2.lower()))
+    if not t1 or not t2:
+        return 0.0
+    jaccard = len(t1 & t2) / max(len(t1 | t2), 1)
+
+    # 3-gram character similarity
+    def get_ngrams(s, n=3):
+        clean = re.sub(r'\s+', ' ', s.lower().strip())
+        return set(clean[i:i+n] for i in range(len(clean) - n + 1))
+
+    ng1 = get_ngrams(s1)
+    ng2 = get_ngrams(s2)
+    ngram_sim = (len(ng1 & ng2) / max(len(ng1 | ng2), 1)) if (ng1 and ng2) else 0.0
+    return max(jaccard, ngram_sim)
+
+
+def detect_potential_duplicate(
+    db: Session,
+    title: str,
+    description: str,
+    category: models.ComplaintCategory,
+    location_lat: Optional[float],
+    location_lng: Optional[float],
+    max_radius_m: float = 150.0
+) -> Tuple[bool, Optional[str], Optional[float]]:
+    """
+    Multi-factor duplicate detection:
+    - Same category
+    - Within 150m radius
+    - Text similarity on title + description
+    Returns (is_duplicate, duplicate_of_complaint_id, confidence_score)
+    """
+    if location_lat is None or location_lng is None:
+        return False, None, None
+
+    candidates = db.query(models.Complaint).filter(
+        models.Complaint.category == category,
+        models.Complaint.location_lat.isnot(None),
+        models.Complaint.location_lng.isnot(None),
+        models.Complaint.status.notin_([models.ComplaintStatus.closed, models.ComplaintStatus.rejected]),
+    ).all()
+
+    best_match = None
+    best_score = 0.0
+    new_full_text = f"{title} {description}"
+
+    for cand in candidates:
+        dist = haversine_distance(location_lat, location_lng, cand.location_lat, cand.location_lng)
+        if dist <= max_radius_m:
+            geo_score = max(0.0, 1.0 - (dist / max_radius_m))
+            cand_text = f"{cand.title} {cand.description}"
+            text_score = compute_text_similarity(new_full_text, cand_text)
+            score = 0.55 * geo_score + 0.45 * text_score
+
+            # If within 50m and same category, set baseline confidence
+            if dist <= 50 and score < 0.65:
+                score = max(score, 0.65 + 0.35 * text_score)
+
+            if score > best_score:
+                best_score = score
+                best_match = cand
+
+    if best_match and best_score >= 0.50:
+        return True, best_match.complaint_id, round(best_score, 3)
+
+    return False, None, None
+
+
 def generate_complaint_id(db: Session) -> str:
     date_str = datetime.now(timezone.utc).strftime("%Y%m%d")
     prefix = f"CMP-{date_str}-"
@@ -80,7 +159,7 @@ def generate_complaint_id(db: Session) -> str:
     return f"{prefix}{count + 1:04d}"
 
 
-def build_complaint_out(c: models.Complaint) -> schemas.ComplaintOut:
+def build_complaint_out(c: models.Complaint, db: Optional[Session] = None) -> schemas.ComplaintOut:
     updates = []
     for u in (c.updates_history or []):
         updates.append(schemas.ComplaintUpdateOut(
@@ -144,9 +223,18 @@ def build_complaint_out(c: models.Complaint) -> schemas.ComplaintOut:
             created_at=a.created_at,
         ))
 
+    merged_count = 0
+    if c.master_issue_id and db is not None:
+        merged_count = db.query(models.Complaint).filter(
+            models.Complaint.master_issue_id == c.master_issue_id,
+            models.Complaint.id != c.id
+        ).count()
+
     return schemas.ComplaintOut(
         id=c.id,
         complaint_id=c.complaint_id,
+        report_id=c.complaint_id,
+        master_issue_id=c.master_issue_id,
         title=c.title,
         description=c.description,
         category=c.category,
@@ -154,6 +242,7 @@ def build_complaint_out(c: models.Complaint) -> schemas.ComplaintOut:
         priority=c.priority,
         citizen_id=c.citizen_id,
         citizen_name=c.citizen.full_name if c.citizen else None,
+        citizen_unique_id=c.citizen.display_citizen_id if c.citizen else None,
         assigned_to=c.assigned_to,
         assigned_to_name=c.assignee.full_name if c.assignee else None,
         department_id=c.department_id,
@@ -168,6 +257,7 @@ def build_complaint_out(c: models.Complaint) -> schemas.ComplaintOut:
         sla_deadline=c.sla_deadline,
         is_duplicate=c.is_duplicate,
         duplicate_of=c.duplicate_of,
+        duplicate_confidence=c.duplicate_confidence,
         is_escalated=bool(c.is_escalated),
         upvotes=c.upvotes,
         views=c.views,
@@ -175,6 +265,7 @@ def build_complaint_out(c: models.Complaint) -> schemas.ComplaintOut:
         escalations=escalations_out,
         media_attachments=media_out,
         assignment_history=assignments_out,
+        merged_reports_count=merged_count,
     )
 
 
@@ -188,21 +279,10 @@ async def create_complaint(
     location_lng: Optional[float] = Form(None),
     location_address: Optional[str] = Form(None),
     image: Optional[UploadFile] = File(None),
+    media_files: List[UploadFile] = File(default=[]),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(auth.get_current_user),
 ):
-    # Save image if provided
-    image_url = None
-    if image and image.filename:
-        os.makedirs("uploads", exist_ok=True)
-        ext = os.path.splitext(image.filename)[1]
-        filename = f"{uuid.uuid4().hex}{ext}"
-        filepath = os.path.join("uploads", filename)
-        content = await image.read()
-        with open(filepath, "wb") as f:
-            f.write(content)
-        image_url = f"/uploads/{filename}"
-
     # Validate category and priority enums upfront with clear error messages
     try:
         cat_enum = models.ComplaintCategory(category)
@@ -219,38 +299,54 @@ async def create_complaint(
             detail=f"Unknown priority '{priority}'. Valid values: {[p.value for p in models.ComplaintPriority]}"
         )
 
-    # Duplicate detection: same category + within 100m radius
-    is_duplicate = False
-    duplicate_of_id = None
-    if location_lat is not None and location_lng is not None:
-        nearby = db.query(models.Complaint).filter(
-            models.Complaint.category == cat_enum,
-            models.Complaint.location_lat.isnot(None),
-            models.Complaint.location_lng.isnot(None),
-            models.Complaint.status.notin_([models.ComplaintStatus.closed, models.ComplaintStatus.rejected]),
-        ).all()
-        for nb in nearby:
-            dist = haversine_distance(
-                location_lat, location_lng,
-                nb.location_lat, nb.location_lng
+    # ── Media Evidence Processing & Validation ─────────────────────────────
+    storage_service = storage.get_storage_service()
+    files_to_process: List[UploadFile] = []
+    if image and image.filename:
+        files_to_process.append(image)
+    if media_files:
+        for mf in media_files:
+            if mf and mf.filename:
+                files_to_process.append(mf)
+
+    processed_media_results = []
+    primary_image_url = None
+
+    for upload in files_to_process:
+        content = await upload.read()
+        if not content:
+            continue
+        try:
+            res = media_processor.ingest_media_file(
+                file_bytes=content,
+                filename=upload.filename,
+                storage_service=storage_service,
+                user_id=current_user.id
             )
-            if dist <= 100:
-                is_duplicate = True
-                duplicate_of_id = nb.complaint_id
-                break
+            processed_media_results.append(res)
+            if not primary_image_url and res.get("media_type") == models.MediaType.image:
+                primary_image_url = res.get("file_url")
+        except media_processor.MediaValidationError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    # ── Duplicate Detection (Location, Category & Text Similarity) ─────────
+    # Does NOT auto-merge: flags candidate duplicate with confidence score for Admin review
+    is_dup, dup_of, dup_conf = detect_potential_duplicate(
+        db=db,
+        title=title,
+        description=description,
+        category=cat_enum,
+        location_lat=location_lat,
+        location_lng=location_lng
+    )
 
     # ── Auto-routing: map category to department name ──────────────────────
-    # Look up the target department name from the routing table.
-    # If the department name exists in the DB, auto-assign; otherwise leave
-    # the complaint pending so an Admin can manually assign it.
     target_dept_name = CATEGORY_DEPARTMENT_MAP.get(cat_enum.value)
     auto_dept: Optional[models.Department] = None
     if target_dept_name:
         auto_dept = db.query(models.Department).filter(
             models.Department.name == target_dept_name
         ).first()
-        # Graceful degradation: if the department row is missing (misconfigured
-        # seed), route as pending rather than crashing the submission.
 
     complaint_id_str = generate_complaint_id(db)
     now = datetime.now(timezone.utc)
@@ -262,6 +358,7 @@ async def create_complaint(
     new_complaint = models.Complaint(
         id=str(uuid.uuid4()),
         complaint_id=complaint_id_str,
+        master_issue_id=None,  # Independent report initially; grouped via Admin merge
         title=title,
         description=description,
         category=cat_enum,
@@ -272,9 +369,10 @@ async def create_complaint(
         location_lat=location_lat,
         location_lng=location_lng,
         location_address=location_address,
-        image_url=image_url,
-        is_duplicate=is_duplicate,
-        duplicate_of=duplicate_of_id,
+        image_url=primary_image_url,
+        is_duplicate=is_dup,
+        duplicate_of=dup_of,
+        duplicate_confidence=dup_conf,
         sla_deadline=sla_deadline,
         created_at=now,
         updated_at=now,
@@ -282,7 +380,26 @@ async def create_complaint(
         views=0,
     )
     db.add(new_complaint)
-    db.flush()  # Assign PK before logging assignment history
+    db.flush()  # Assign PK before inserting related records
+
+    # Attach all processed media attachments
+    for med in processed_media_results:
+        media_rec = models.ComplaintMedia(
+            id=str(uuid.uuid4()),
+            complaint_id=new_complaint.id,
+            media_type=med["media_type"],
+            file_url=med["file_url"],
+            thumbnail_url=med.get("thumbnail_url"),
+            storage_key=med.get("storage_key"),
+            original_filename=med.get("original_filename"),
+            file_size=med.get("file_size"),
+            mime_type=med.get("mime_type"),
+            duration_seconds=med.get("duration_seconds"),
+            status=med["status"],
+            error_message=med.get("error_message"),
+            created_at=now,
+        )
+        db.add(media_rec)
 
     # Record auto-routing in assignment history if a department was matched
     if auto_dept:
@@ -307,7 +424,7 @@ async def create_complaint(
 
     db.commit()
     db.refresh(new_complaint)
-    return build_complaint_out(new_complaint)
+    return build_complaint_out(new_complaint, db=db)
 
 
 @router.get("/map/points", response_model=List[schemas.MapPoint])
@@ -454,6 +571,77 @@ def get_complaint_updates(
     ]
 
 
+# ─── Media Management Endpoints ──────────────────────────────────────────────
+
+@router.post("/media/presign", response_model=schemas.PresignResponse)
+def get_media_presign(
+    req: schemas.PresignRequest,
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    """
+    Generates a secure, direct-to-storage presigned upload ticket.
+    Enforces authenticated ownership and pre-upload file size limits.
+    """
+    if req.content_type.startswith("image/") and req.file_size > media_processor.MAX_IMAGE_SIZE:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Image size exceeds limit of {media_processor.MAX_IMAGE_SIZE // (1024*1024)} MB"
+        )
+    if req.content_type.startswith("video/") and req.file_size > media_processor.MAX_VIDEO_SIZE:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Video size exceeds limit of {media_processor.MAX_VIDEO_SIZE // (1024*1024)} MB"
+        )
+
+    storage_service = storage.get_storage_service()
+    ticket = storage_service.generate_presigned_upload(
+        filename=req.filename,
+        content_type=req.content_type,
+        file_size=req.file_size,
+        subfolder="complaints/direct",
+        user_id=current_user.id,
+    )
+    return schemas.PresignResponse(
+        upload_url=ticket["upload_url"],
+        access_url=ticket["access_url"],
+        storage_key=ticket["storage_key"],
+        method=ticket.get("method", "POST"),
+        headers=ticket.get("headers", {}),
+        max_file_size=ticket.get("max_file_size", req.file_size),
+    )
+
+
+# ─── Master Issue Endpoints ───────────────────────────────────────────────────
+
+@router.get("/master-issues/{master_issue_id}", response_model=schemas.MasterIssueOut)
+def get_master_issue(
+    master_issue_id: str,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    """
+    Retrieves a consolidated Master Issue and all linked citizen reports.
+    Preserves individual citizen reports while presenting unified status.
+    """
+    complaints = db.query(models.Complaint).filter(
+        models.Complaint.master_issue_id == master_issue_id
+    ).order_by(models.Complaint.created_at.asc()).all()
+
+    if not complaints:
+        raise HTTPException(status_code=404, detail=f"Master Issue '{master_issue_id}' not found")
+
+    primary = complaints[0]
+    return schemas.MasterIssueOut(
+        master_issue_id=master_issue_id,
+        primary_complaint_id=primary.complaint_id,
+        title=primary.title,
+        category=primary.category,
+        status=primary.status,
+        total_reports=len(complaints),
+        reports=[build_complaint_out(c, db=db) for c in complaints],
+    )
+
+
 @router.get("/{complaint_id}", response_model=schemas.ComplaintOut)
 def get_complaint(
     complaint_id: str,
@@ -470,7 +658,273 @@ def get_complaint(
     complaint.views += 1
     db.commit()
     db.refresh(complaint)
-    return build_complaint_out(complaint)
+    return build_complaint_out(complaint, db=db)
+
+
+@router.post("/{complaint_id}/media", response_model=schemas.ComplaintMediaOut, status_code=201)
+async def attach_media_to_complaint(
+    complaint_id: str,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    """
+    Uploads and attaches an image or video evidence file to an existing complaint.
+    Validates MIME type, enforces size limits, converts images to WebP, and generates thumbnails.
+    """
+    complaint = db.query(models.Complaint).filter(
+        (models.Complaint.id == complaint_id) | (models.Complaint.complaint_id == complaint_id)
+    ).first()
+    if not complaint:
+        raise HTTPException(status_code=404, detail="Complaint not found")
+
+    # Access control: only the citizen owner, department staff, or admin can attach evidence
+    if current_user.role == models.UserRole.citizen and complaint.citizen_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized to attach evidence to this complaint")
+
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+
+    storage_service = storage.get_storage_service()
+    try:
+        res = media_processor.ingest_media_file(
+            file_bytes=content,
+            filename=file.filename,
+            storage_service=storage_service,
+            user_id=current_user.id
+        )
+    except media_processor.MediaValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    now = datetime.now(timezone.utc)
+    media_obj = models.ComplaintMedia(
+        id=str(uuid.uuid4()),
+        complaint_id=complaint.id,
+        media_type=res["media_type"],
+        file_url=res["file_url"],
+        thumbnail_url=res.get("thumbnail_url"),
+        storage_key=res.get("storage_key"),
+        original_filename=res.get("original_filename"),
+        file_size=res.get("file_size"),
+        mime_type=res.get("mime_type"),
+        duration_seconds=res.get("duration_seconds"),
+        status=res["status"],
+        error_message=res.get("error_message"),
+        created_at=now,
+    )
+    db.add(media_obj)
+
+    # Populate legacy image_url if not already set
+    if not complaint.image_url and res.get("media_type") == models.MediaType.image:
+        complaint.image_url = res.get("file_url")
+
+    db.commit()
+    db.refresh(media_obj)
+
+    return schemas.ComplaintMediaOut(
+        id=media_obj.id,
+        complaint_id=media_obj.complaint_id,
+        media_type=media_obj.media_type,
+        file_url=media_obj.file_url,
+        thumbnail_url=media_obj.thumbnail_url,
+        storage_key=media_obj.storage_key,
+        original_filename=media_obj.original_filename,
+        file_size=media_obj.file_size,
+        mime_type=media_obj.mime_type,
+        duration_seconds=media_obj.duration_seconds,
+        status=media_obj.status,
+        error_message=media_obj.error_message,
+        created_at=media_obj.created_at,
+    )
+
+
+@router.post("/{complaint_id}/media/verify", response_model=schemas.ComplaintMediaOut)
+def verify_and_attach_media(
+    complaint_id: str,
+    req: schemas.MediaVerificationRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    """
+    Verifies that a direct-to-storage upload succeeded before attaching it to the complaint record.
+    Prevents orphaned or non-existent storage keys from being committed.
+    """
+    complaint = db.query(models.Complaint).filter(
+        (models.Complaint.id == complaint_id) | (models.Complaint.complaint_id == complaint_id)
+    ).first()
+    if not complaint:
+        raise HTTPException(status_code=404, detail="Complaint not found")
+
+    storage_service = storage.get_storage_service()
+    verification = storage_service.verify_upload(req.storage_key, expected_size=req.expected_size)
+    if not verification.get("exists"):
+        raise HTTPException(status_code=400, detail="Uploaded file not found in storage. Upload may have failed.")
+
+    now = datetime.now(timezone.utc)
+    access_url = storage_service.get_access_url(req.storage_key)
+
+    media_obj = models.ComplaintMedia(
+        id=str(uuid.uuid4()),
+        complaint_id=complaint.id,
+        media_type=req.media_type,
+        file_url=access_url,
+        thumbnail_url=None,
+        storage_key=req.storage_key,
+        original_filename=req.original_filename or os.path.basename(req.storage_key),
+        file_size=verification.get("size", 0),
+        mime_type="image/jpeg" if req.media_type == models.MediaType.image else "video/mp4",
+        status=models.MediaStatus.ready,
+        created_at=now,
+    )
+    db.add(media_obj)
+    db.commit()
+    db.refresh(media_obj)
+
+    return schemas.ComplaintMediaOut(
+        id=media_obj.id,
+        complaint_id=media_obj.complaint_id,
+        media_type=media_obj.media_type,
+        file_url=media_obj.file_url,
+        thumbnail_url=media_obj.thumbnail_url,
+        storage_key=media_obj.storage_key,
+        original_filename=media_obj.original_filename,
+        file_size=media_obj.file_size,
+        mime_type=media_obj.mime_type,
+        duration_seconds=media_obj.duration_seconds,
+        status=media_obj.status,
+        error_message=media_obj.error_message,
+        created_at=media_obj.created_at,
+    )
+
+
+@router.post("/{complaint_id}/merge", response_model=schemas.ComplaintOut)
+def merge_complaints(
+    complaint_id: str,
+    merge_req: schemas.ComplaintMergeRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.require_admin),
+):
+    """
+    Admin-controlled consolidation of duplicate civic reports under a Master Issue ID.
+    Preserves each citizen's report history, ownership, and evidence attachments.
+    """
+    primary = db.query(models.Complaint).filter(
+        (models.Complaint.id == complaint_id) | (models.Complaint.complaint_id == complaint_id)
+    ).first()
+    if not primary:
+        raise HTTPException(status_code=404, detail="Primary complaint not found")
+
+    now = datetime.now(timezone.utc)
+
+    # Ensure master_issue_id on primary complaint
+    if not primary.master_issue_id:
+        date_str = now.strftime("%Y%m%d")
+        count = db.query(models.Complaint).filter(
+            models.Complaint.master_issue_id.like(f"ISS-{date_str}-%")
+        ).count()
+        primary.master_issue_id = f"ISS-{date_str}-{count + 1:04d}"
+
+    merged_count = 0
+    for sec_id in merge_req.secondary_complaint_ids:
+        secondary = db.query(models.Complaint).filter(
+            (models.Complaint.id == sec_id) | (models.Complaint.complaint_id == sec_id)
+        ).first()
+        if not secondary:
+            raise HTTPException(status_code=404, detail=f"Secondary complaint '{sec_id}' not found")
+        if secondary.id == primary.id:
+            continue
+
+        secondary.master_issue_id = primary.master_issue_id
+        secondary.is_duplicate = True
+        secondary.duplicate_of = primary.complaint_id
+        secondary.updated_at = now
+
+        # Add timeline audit record on secondary complaint
+        db.add(models.ComplaintUpdate(
+            id=str(uuid.uuid4()),
+            complaint_id=secondary.id,
+            user_id=current_user.id,
+            status=secondary.status,
+            comment=(
+                f"🔗 [MERGED INTO MASTER ISSUE] Consolidated into Master Issue #{primary.master_issue_id} "
+                f"(Primary Report: #{primary.complaint_id}). Reason: {merge_req.reason}"
+            ),
+            created_at=now,
+        ))
+
+        # Record assignment history on secondary
+        if secondary.department:
+            _record_assignment(
+                db=db,
+                complaint=secondary,
+                action_type=models.AssignmentAction.reassigned,
+                new_department=secondary.department,
+                new_assigned_to_id=secondary.assigned_to,
+                assigned_by_id=current_user.id,
+                notes=f"Consolidated into Master Issue #{primary.master_issue_id}",
+            )
+        merged_count += 1
+
+    # Add timeline update on primary complaint
+    db.add(models.ComplaintUpdate(
+        id=str(uuid.uuid4()),
+        complaint_id=primary.id,
+        user_id=current_user.id,
+        status=primary.status,
+        comment=f"🔗 [MASTER ISSUE CONSOLIDATED] Linked {merged_count} secondary report(s) into Master Issue #{primary.master_issue_id}.",
+        created_at=now,
+    ))
+
+    db.commit()
+    db.refresh(primary)
+    return build_complaint_out(primary, db=db)
+
+
+@router.post("/{complaint_id}/unmerge", response_model=schemas.ComplaintOut)
+def unmerge_complaint(
+    complaint_id: str,
+    unmerge_req: schemas.ComplaintUnmergeRequest = schemas.ComplaintUnmergeRequest(),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.require_admin),
+):
+    """
+    Admin-controlled separation of a report from a Master Issue group.
+    Restores the complaint as an independent report with its own lifecycle.
+    """
+    complaint = db.query(models.Complaint).filter(
+        (models.Complaint.id == complaint_id) | (models.Complaint.complaint_id == complaint_id)
+    ).first()
+    if not complaint:
+        raise HTTPException(status_code=404, detail="Complaint not found")
+
+    if not complaint.master_issue_id and not complaint.is_duplicate:
+        raise HTTPException(status_code=400, detail="Complaint is not part of any Master Issue group")
+
+    old_master_id = complaint.master_issue_id or complaint.duplicate_of
+    now = datetime.now(timezone.utc)
+
+    complaint.master_issue_id = None
+    complaint.is_duplicate = False
+    complaint.duplicate_of = None
+    complaint.duplicate_confidence = None
+    complaint.updated_at = now
+
+    db.add(models.ComplaintUpdate(
+        id=str(uuid.uuid4()),
+        complaint_id=complaint.id,
+        user_id=current_user.id,
+        status=complaint.status,
+        comment=(
+            f"🔓 [SEPARATED FROM MASTER ISSUE] Separated from Master Issue #{old_master_id} "
+            f"by Administrator. Restored as independent report. Reason: {unmerge_req.reason}"
+        ),
+        created_at=now,
+    ))
+
+    db.commit()
+    db.refresh(complaint)
+    return build_complaint_out(complaint, db=db)
 
 
 @router.put("/{complaint_id}/assign", response_model=schemas.ComplaintOut)

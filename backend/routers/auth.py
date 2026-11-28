@@ -16,15 +16,21 @@ def register(user_data: schemas.UserCreate, db: Session = Depends(get_db)):
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
 
+    now = datetime.now(timezone.utc)
+    user_uid = str(uuid.uuid4())
+    short_hash = user_uid.replace("-", "")[:6].upper()
+    citizen_id = f"CIT-{now.year}-{short_hash}"
+
     new_user = models.User(
-        id=str(uuid.uuid4()),
+        id=user_uid,
+        citizen_id=citizen_id,
         email=user_data.email,
         hashed_password=auth.get_password_hash(user_data.password),
         full_name=user_data.full_name,
         phone=user_data.phone,
         role=models.UserRole.citizen,
         is_active=True,
-        created_at=datetime.now(timezone.utc),
+        created_at=now,
     )
     db.add(new_user)
     db.commit()

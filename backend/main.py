@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 import os
 
-from database import engine, SessionLocal
+from database import engine, SessionLocal, upgrade_database_schema
 import models
 from routers import auth as auth_router
 from routers import complaints as complaints_router
@@ -42,6 +42,7 @@ app.include_router(analytics_router.router)
 async def startup_event():
     # Create all tables
     models.Base.metadata.create_all(bind=engine)
+    upgrade_database_schema(engine)
 
     # Seed database
     from seed import seed_database

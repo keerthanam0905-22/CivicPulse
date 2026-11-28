@@ -80,6 +80,7 @@ class User(Base):
     __tablename__ = "users"
 
     id = Column(String, primary_key=True, index=True)
+    citizen_id = Column(String, unique=True, index=True, nullable=True)
     email = Column(String, unique=True, index=True, nullable=False)
     hashed_password = Column(String, nullable=False)
     full_name = Column(String, nullable=False)
@@ -88,6 +89,14 @@ class User(Base):
     phone = Column(String, nullable=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+    @property
+    def display_citizen_id(self) -> str:
+        if self.citizen_id:
+            return self.citizen_id
+        year = self.created_at.year if self.created_at else 2026
+        short_hash = self.id.replace("-", "")[:6].upper()
+        return f"CIT-{year}-{short_hash}"
 
     department = relationship("Department", back_populates="users")
     complaints_filed = relationship("Complaint", foreign_keys="Complaint.citizen_id", back_populates="citizen")
@@ -101,6 +110,7 @@ class Complaint(Base):
 
     id = Column(String, primary_key=True, index=True)
     complaint_id = Column(String, unique=True, index=True, nullable=False)
+    master_issue_id = Column(String, index=True, nullable=True)
     title = Column(String, nullable=False)
     description = Column(Text, nullable=False)
     category = Column(Enum(ComplaintCategory), nullable=False)
@@ -124,10 +134,15 @@ class Complaint(Base):
 
     is_duplicate = Column(Boolean, default=False)
     duplicate_of = Column(String, nullable=True)
+    duplicate_confidence = Column(Float, nullable=True)
     is_escalated = Column(Boolean, default=False)
 
     upvotes = Column(Integer, default=0)
     views = Column(Integer, default=0)
+
+    @property
+    def report_id(self) -> str:
+        return self.complaint_id
 
     citizen = relationship("User", foreign_keys=[citizen_id], back_populates="complaints_filed")
     assignee = relationship("User", foreign_keys=[assigned_to], back_populates="complaints_assigned")

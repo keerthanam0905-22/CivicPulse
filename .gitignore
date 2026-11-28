@@ -45,3 +45,8 @@ pnpm-debug.log*
 *.sw?
 .DS_Store
 Thumbs.db
+
+# Media Uploads
+backend/uploads/complaints/
+backend/uploads/test/
+

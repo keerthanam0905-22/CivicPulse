@@ -23,6 +23,7 @@ class UserLogin(BaseModel):
 
 class UserOut(BaseModel):
     id: str
+    citizen_id: Optional[str] = None
     email: str
     full_name: str
     role: UserRole
@@ -177,6 +178,8 @@ class MediaVerificationRequest(BaseModel):
 class ComplaintOut(BaseModel):
     id: str
     complaint_id: str
+    report_id: Optional[str] = None
+    master_issue_id: Optional[str] = None
     title: str
     description: str
     category: ComplaintCategory
@@ -184,6 +187,7 @@ class ComplaintOut(BaseModel):
     priority: ComplaintPriority
     citizen_id: str
     citizen_name: Optional[str] = None
+    citizen_unique_id: Optional[str] = None
     assigned_to: Optional[str] = None
     assigned_to_name: Optional[str] = None
     department_id: Optional[str] = None
@@ -198,6 +202,7 @@ class ComplaintOut(BaseModel):
     sla_deadline: Optional[datetime] = None
     is_duplicate: bool
     duplicate_of: Optional[str] = None
+    duplicate_confidence: Optional[float] = None
     is_escalated: bool = False
     upvotes: int
     views: int
@@ -205,8 +210,28 @@ class ComplaintOut(BaseModel):
     escalations: Optional[List[EscalationOut]] = []
     media_attachments: Optional[List[ComplaintMediaOut]] = []
     assignment_history: Optional[List[ComplaintAssignmentOut]] = []
+    merged_reports_count: Optional[int] = 0
 
     model_config = {"from_attributes": True}
+
+
+class ComplaintMergeRequest(BaseModel):
+    secondary_complaint_ids: List[str]
+    reason: Optional[str] = "Identified as duplicate physical issue"
+
+
+class ComplaintUnmergeRequest(BaseModel):
+    reason: Optional[str] = "Separated from Master Issue"
+
+
+class MasterIssueOut(BaseModel):
+    master_issue_id: str
+    primary_complaint_id: str
+    title: str
+    category: ComplaintCategory
+    status: ComplaintStatus
+    total_reports: int
+    reports: List[ComplaintOut] = []
 
 
 class ComplaintsListOut(BaseModel):
