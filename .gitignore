@@ -24,6 +24,8 @@ ENV/
 .env
 .env.local
 .env.*.local
+*.db-shm
+*.db-wal
 
 # Logs
 logs/

@@ -42,6 +42,26 @@ class ComplaintPriority(str, enum.Enum):
     critical = "critical"
 
 
+class AssignmentAction(str, enum.Enum):
+    auto_routed = "auto_routed"
+    admin_assigned = "admin_assigned"
+    staff_claimed = "staff_claimed"
+    reassigned = "reassigned"
+    unassigned = "unassigned"
+
+
+class MediaType(str, enum.Enum):
+    image = "image"
+    video = "video"
+
+
+class MediaStatus(str, enum.Enum):
+    pending = "pending"
+    processing = "processing"
+    ready = "ready"
+    failed = "failed"
+
+
 class Department(Base):
     __tablename__ = "departments"
 
@@ -114,6 +134,50 @@ class Complaint(Base):
     department = relationship("Department", back_populates="complaints")
     updates_history = relationship("ComplaintUpdate", back_populates="complaint")
     escalations = relationship("Escalation", back_populates="complaint", cascade="all, delete-orphan", order_by="desc(Escalation.created_at)")
+    media_attachments = relationship("ComplaintMedia", back_populates="complaint", cascade="all, delete-orphan", order_by="ComplaintMedia.created_at.asc()")
+    assignment_history = relationship("ComplaintAssignment", back_populates="complaint", cascade="all, delete-orphan", order_by="ComplaintAssignment.created_at.asc()")
+
+
+class ComplaintMedia(Base):
+    __tablename__ = "complaint_media"
+
+    id = Column(String, primary_key=True, index=True)
+    complaint_id = Column(String, ForeignKey("complaints.id"), nullable=False, index=True)
+    media_type = Column(Enum(MediaType), default=MediaType.image, nullable=False)
+    file_url = Column(String, nullable=False)
+    thumbnail_url = Column(String, nullable=True)
+    storage_key = Column(String, nullable=True)
+    original_filename = Column(String, nullable=True)
+    file_size = Column(Integer, nullable=True)
+    mime_type = Column(String, nullable=True)
+    duration_seconds = Column(Float, nullable=True)
+    status = Column(Enum(MediaStatus), default=MediaStatus.ready, nullable=False)
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+    complaint = relationship("Complaint", back_populates="media_attachments")
+
+
+class ComplaintAssignment(Base):
+    __tablename__ = "complaint_assignments"
+
+    id = Column(String, primary_key=True, index=True)
+    complaint_id = Column(String, ForeignKey("complaints.id"), nullable=False, index=True)
+    assigned_by = Column(String, ForeignKey("users.id"), nullable=True)
+    previous_department_id = Column(String, ForeignKey("departments.id"), nullable=True)
+    new_department_id = Column(String, ForeignKey("departments.id"), nullable=False)
+    previous_assigned_to = Column(String, ForeignKey("users.id"), nullable=True)
+    new_assigned_to = Column(String, ForeignKey("users.id"), nullable=True)
+    action_type = Column(Enum(AssignmentAction), nullable=False)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+    complaint = relationship("Complaint", back_populates="assignment_history")
+    assigner = relationship("User", foreign_keys=[assigned_by])
+    previous_department = relationship("Department", foreign_keys=[previous_department_id])
+    new_department = relationship("Department", foreign_keys=[new_department_id])
+    previous_assignee = relationship("User", foreign_keys=[previous_assigned_to])
+    new_assignee = relationship("User", foreign_keys=[new_assigned_to])
 
 
 class Escalation(Base):

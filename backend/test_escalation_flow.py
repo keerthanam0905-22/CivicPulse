@@ -1,13 +1,16 @@
+import os
 import requests
 from database import SessionLocal
 import models
 
+BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8765")
+
 def test_escalation_workflow():
-    print("=== Testing Complete CivicPulse Escalation Workflow ===")
+    print(f"=== Testing Complete CivicPulse Escalation Workflow ({BASE_URL}) ===")
     
     # 1. Login as staff1
     staff_login = requests.post(
-        "http://127.0.0.1:8000/auth/login",
+        f"{BASE_URL}/auth/login",
         json={"email": "staff1@civicpulse.gov", "password": "Staff@123"}
     )
     assert staff_login.status_code == 200, f"Staff login failed: {staff_login.text}"
@@ -22,6 +25,10 @@ def test_escalation_workflow():
         models.Complaint.complaint_id == "CMP-20261108-0002"
     ).first()
     assert target is not None, "Target complaint CMP-20261108-0002 not found"
+    # Reset target escalation status for test repeatability
+    target.is_escalated = False
+    db.query(models.Escalation).filter(models.Escalation.complaint_id == target.id).delete()
+    db.commit()
     target_id = target.id
     target_cid = target.complaint_id
     db.close()
@@ -33,7 +40,7 @@ def test_escalation_workflow():
         "note": "Underground sewer collapse has destabilized the road base. Requires emergency excavator and water board coordination before paving."
     }
     esc_res = requests.post(
-        f"http://127.0.0.1:8000/complaints/{target_id}/escalate",
+        f"{BASE_URL}/complaints/{target_id}/escalate",
         headers=staff_headers,
         json=escalate_payload
     )
@@ -74,7 +81,7 @@ def test_escalation_workflow():
 
     # 6. Test Duplicate Prevention
     dup_res = requests.post(
-        f"http://127.0.0.1:8000/complaints/{target_id}/escalate",
+        f"{BASE_URL}/complaints/{target_id}/escalate",
         headers=staff_headers,
         json=escalate_payload
     )
@@ -83,7 +90,7 @@ def test_escalation_workflow():
 
     # 7. Admin integration: Login as Admin and retrieve escalated complaints
     admin_login = requests.post(
-        "http://127.0.0.1:8000/auth/login",
+        f"{BASE_URL}/auth/login",
         json={"email": "admin@civicpulse.gov", "password": "Admin@123"}
     )
     assert admin_login.status_code == 200
@@ -91,7 +98,7 @@ def test_escalation_workflow():
 
     # Query escalated filter
     admin_esc_res = requests.get(
-        "http://127.0.0.1:8000/complaints/?is_escalated=true",
+        f"{BASE_URL}/complaints/?is_escalated=true",
         headers=admin_headers
     )
     assert admin_esc_res.status_code == 200
@@ -101,7 +108,7 @@ def test_escalation_workflow():
 
     # Query escalation history endpoint
     esc_history_res = requests.get(
-        f"http://127.0.0.1:8000/complaints/{target_id}/escalations",
+        f"{BASE_URL}/complaints/{target_id}/escalations",
         headers=admin_headers
     )
     assert esc_history_res.status_code == 200

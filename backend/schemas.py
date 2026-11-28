@@ -1,7 +1,10 @@
 from pydantic import BaseModel, EmailStr, Field
 from typing import Optional, List
 from datetime import datetime
-from models import UserRole, ComplaintCategory, ComplaintStatus, ComplaintPriority
+from models import (
+    UserRole, ComplaintCategory, ComplaintStatus, ComplaintPriority,
+    AssignmentAction, MediaType, MediaStatus
+)
 
 
 # ─── Auth / User Schemas ────────────────────────────────────────────────────
@@ -110,6 +113,67 @@ class EscalationOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ComplaintAssignmentOut(BaseModel):
+    id: str
+    complaint_id: str
+    assigned_by: Optional[str] = None
+    assigned_by_name: Optional[str] = None
+    previous_department_id: Optional[str] = None
+    previous_department_name: Optional[str] = None
+    new_department_id: str
+    new_department_name: Optional[str] = None
+    previous_assigned_to: Optional[str] = None
+    previous_assigned_to_name: Optional[str] = None
+    new_assigned_to: Optional[str] = None
+    new_assigned_to_name: Optional[str] = None
+    action_type: AssignmentAction
+    notes: Optional[str] = None
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class ComplaintMediaOut(BaseModel):
+    id: str
+    complaint_id: str
+    media_type: MediaType
+    file_url: str
+    thumbnail_url: Optional[str] = None
+    storage_key: Optional[str] = None
+    original_filename: Optional[str] = None
+    file_size: Optional[int] = None
+    mime_type: Optional[str] = None
+    duration_seconds: Optional[float] = None
+    status: MediaStatus
+    error_message: Optional[str] = None
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class PresignRequest(BaseModel):
+    filename: str
+    content_type: str
+    file_size: int
+    complaint_id: Optional[str] = None
+
+
+class PresignResponse(BaseModel):
+    upload_url: str
+    access_url: str
+    storage_key: str
+    method: str = "PUT"
+    headers: dict[str, str] = {}
+    max_file_size: int
+
+
+class MediaVerificationRequest(BaseModel):
+    storage_key: str
+    expected_size: Optional[int] = None
+    original_filename: Optional[str] = None
+    media_type: MediaType = MediaType.image
+
+
 class ComplaintOut(BaseModel):
     id: str
     complaint_id: str
@@ -139,6 +203,8 @@ class ComplaintOut(BaseModel):
     views: int
     updates_history: Optional[List[ComplaintUpdateOut]] = []
     escalations: Optional[List[EscalationOut]] = []
+    media_attachments: Optional[List[ComplaintMediaOut]] = []
+    assignment_history: Optional[List[ComplaintAssignmentOut]] = []
 
     model_config = {"from_attributes": True}
 
