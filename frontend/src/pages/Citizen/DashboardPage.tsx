@@ -53,9 +53,16 @@ export const DashboardPage: React.FC = () => {
         <div className="absolute top-0 right-0 w-80 h-80 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none"></div>
         <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div>
-            <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-semibold mb-3">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
-              <span>Active Citizen Hub</span>
+            <div className="flex items-center gap-2 flex-wrap mb-3">
+              <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-semibold">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
+                <span>Active Citizen Hub</span>
+              </div>
+              {user?.citizen_id && (
+                <div className="inline-flex items-center px-3 py-1 rounded-full bg-navy-800 border border-navy-600 text-xs text-slate-300 font-mono font-bold">
+                  Citizen ID: <span className="text-emerald-400 ml-1">{user.citizen_id}</span>
+                </div>
+              )}
             </div>
             <h1 className="text-2xl md:text-3xl font-extrabold text-white">
               Welcome back, {user?.full_name}!

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
-import { getComplaints, updateStatus, escalateComplaint } from '../../api/complaints';
+import { getComplaints, updateStatus, escalateComplaint, claimComplaint } from '../../api/complaints';
 import { Complaint, ComplaintStatus } from '../../types';
 import { LoadingSpinner } from '../../components/UI/LoadingSpinner';
 import { Card } from '../../components/UI/Card';
@@ -28,6 +28,8 @@ import {
   Calendar,
   Clock,
   Send,
+  UserCheck,
+  Layers,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -37,6 +39,7 @@ export const StaffQueuePage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'my' | 'dept'>('my');
   const [complaints, setComplaints] = useState<Complaint[]>([]);
   const [loading, setLoading] = useState(true);
+  const [claimingId, setClaimingId] = useState<string | null>(null);
 
   // Status update modal
   const [statusModalOpen, setStatusModalOpen] = useState(false);
@@ -71,6 +74,19 @@ export const StaffQueuePage: React.FC = () => {
       toast.error('Failed to load department queue.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleClaimTicket = async (complaintId: string) => {
+    setClaimingId(complaintId);
+    try {
+      await claimComplaint(complaintId);
+      toast.success('Ticket successfully claimed! Assigned to you.');
+      fetchStaffQueue();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.detail || 'Failed to claim complaint ticket.');
+    } finally {
+      setClaimingId(null);
     }
   };
 
@@ -236,6 +252,30 @@ export const StaffQueuePage: React.FC = () => {
                       <span className="font-mono text-xs text-slate-400 font-bold">
                         {c.complaint_id}
                       </span>
+
+                      {/* Ownership badge */}
+                      {c.assigned_to === user?.id ? (
+                        <span className="text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded font-bold flex items-center gap-1">
+                          <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                          Claimed by You
+                        </span>
+                      ) : !c.assigned_to ? (
+                        <span className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded font-bold flex items-center gap-1 animate-pulse">
+                          ⚡ Available to Claim
+                        </span>
+                      ) : (
+                        <span className="text-[10px] bg-sky-500/20 text-sky-300 border border-sky-500/40 px-2 py-0.5 rounded font-medium flex items-center gap-1">
+                          Assigned: {c.assigned_to_name}
+                        </span>
+                      )}
+
+                      {c.master_issue_id && (
+                        <span className="text-[10px] bg-purple-500/20 text-purple-300 border border-purple-500/40 px-2 py-0.5 rounded font-bold flex items-center gap-1">
+                          <Layers className="w-3 h-3 text-purple-400" />
+                          {c.master_issue_id}
+                        </span>
+                      )}
+
                       {c.is_escalated ? (
                         <span className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded font-bold flex items-center gap-1">
                           <ShieldAlert className="w-3 h-3 text-amber-400" />
@@ -250,6 +290,19 @@ export const StaffQueuePage: React.FC = () => {
                     <h3 className="text-white font-semibold text-sm mt-1">{c.title}</h3>
                   </div>
                   <div className="flex items-center space-x-1.5">
+                    {/* Claim Ticket Action Button */}
+                    {!c.assigned_to && (
+                      <button
+                        onClick={() => handleClaimTicket(c.id)}
+                        disabled={claimingId === c.id}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1 shadow-sm transition-all"
+                        title="Claim Ticket Ownership"
+                      >
+                        <UserCheck className="w-3.5 h-3.5" />
+                        <span>{claimingId === c.id ? 'Claiming...' : 'Claim Ticket'}</span>
+                      </button>
+                    )}
+
                     {/* Escalation button for overdue non-escalated cases */}
                     {overdue && !c.is_escalated && (
                       <button

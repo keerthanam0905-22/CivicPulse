@@ -1,8 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getComplaints, assignComplaint, deleteComplaint } from '../../api/complaints';
+import {
+  getComplaints, assignComplaint, deleteComplaint,
+  mergeComplaints, unmergeComplaint, getMasterIssue, getComplaint
+} from '../../api/complaints';
 import { getDepartments, getUsers } from '../../api/users';
-import { Complaint, Department, User } from '../../types';
+import { Complaint, Department, User, MasterIssue } from '../../types';
 import { Card } from '../../components/UI/Card';
 import { Input } from '../../components/UI/Input';
 import { Select } from '../../components/UI/Select';
@@ -30,6 +33,10 @@ import {
   ChevronLeft,
   ChevronRight,
   ShieldAlert,
+  Layers,
+  ExternalLink,
+  CheckCircle2,
+  Split,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -49,6 +56,7 @@ export const AllComplaintsPage: React.FC = () => {
   const [deptFilter, setDeptFilter] = useState('');
   const [priorityFilter, setPriorityFilter] = useState('');
   const [escalatedFilter, setEscalatedFilter] = useState('');
+  const [duplicateFilter, setDuplicateFilter] = useState('');
   const [page, setPage] = useState(0);
   const limit = 10;
 
@@ -63,6 +71,21 @@ export const AllComplaintsPage: React.FC = () => {
   const [assignStaff, setAssignStaff] = useState('');
   const [submittingAssign, setSubmittingAssign] = useState(false);
 
+  // Duplicate Review & Merge modal state
+  const [mergeModalOpen, setMergeModalOpen] = useState(false);
+  const [duplicateTarget, setDuplicateTarget] = useState<Complaint | null>(null);
+  const [matchedPrimary, setMatchedPrimary] = useState<Complaint | null>(null);
+  const [loadingMatch, setLoadingMatch] = useState(false);
+  const [mergeReason, setMergeReason] = useState('Identified as duplicate physical issue');
+  const [submittingMerge, setSubmittingMerge] = useState(false);
+
+  // Master Issue Overview modal state
+  const [masterIssueModalOpen, setMasterIssueModalOpen] = useState(false);
+  const [selectedMasterIssueId, setSelectedMasterIssueId] = useState<string | null>(null);
+  const [masterIssueDetails, setMasterIssueDetails] = useState<MasterIssue | null>(null);
+  const [loadingMasterIssue, setLoadingMasterIssue] = useState(false);
+  const [unmergingId, setUnmergingId] = useState<string | null>(null);
+
   const fetchComplaintsList = async () => {
     setLoading(true);
     setError(null);
@@ -74,11 +97,18 @@ export const AllComplaintsPage: React.FC = () => {
         department_id: deptFilter || undefined,
         priority: priorityFilter || undefined,
         is_escalated: escalatedFilter === 'true' ? true : (escalatedFilter === 'false' ? false : undefined),
+        is_duplicate: duplicateFilter === 'duplicates' ? true : undefined,
         skip: page * limit,
         limit,
       });
-      setComplaints(Array.isArray(res?.items) ? res.items : []);
-      setTotal(typeof res?.total === 'number' ? res.total : (res?.items?.length || 0));
+
+      let items = Array.isArray(res?.items) ? res.items : [];
+      if (duplicateFilter === 'master_issues') {
+        items = items.filter((c) => Boolean(c.master_issue_id));
+      }
+
+      setComplaints(items);
+      setTotal(typeof res?.total === 'number' ? res.total : items.length);
     } catch (err: any) {
       console.error(err);
       setComplaints([]);
@@ -92,7 +122,7 @@ export const AllComplaintsPage: React.FC = () => {
 
   useEffect(() => {
     fetchComplaintsList();
-  }, [statusFilter, categoryFilter, deptFilter, priorityFilter, escalatedFilter, page]);
+  }, [statusFilter, categoryFilter, deptFilter, priorityFilter, escalatedFilter, duplicateFilter, page]);
 
   useEffect(() => {
     const loadMetadata = async () => {
@@ -142,6 +172,82 @@ export const AllComplaintsPage: React.FC = () => {
     }
   };
 
+  const openDuplicateReviewModal = async (complaint: Complaint) => {
+    setDuplicateTarget(complaint);
+    setMatchedPrimary(null);
+    setMergeReason('Identified as duplicate physical issue');
+    setMergeModalOpen(true);
+
+    if (complaint.duplicate_of) {
+      setLoadingMatch(true);
+      try {
+        const primary = await getComplaint(complaint.duplicate_of);
+        setMatchedPrimary(primary);
+      } catch {
+        // Ignored if target not directly resolvable
+      } finally {
+        setLoadingMatch(false);
+      }
+    }
+  };
+
+  const handleMergeSubmit = async () => {
+    if (!duplicateTarget) return;
+    const primaryId = matchedPrimary ? matchedPrimary.id : (duplicateTarget.duplicate_of || duplicateTarget.id);
+    const secondaryId = duplicateTarget.id;
+
+    if (primaryId === secondaryId) {
+      toast.error('Primary and duplicate report cannot be the same item.');
+      return;
+    }
+
+    setSubmittingMerge(true);
+    try {
+      await mergeComplaints(primaryId, [secondaryId], mergeReason);
+      toast.success(`Reports merged successfully under Master Issue!`);
+      setMergeModalOpen(false);
+      fetchComplaintsList();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.detail || 'Failed to merge reports.');
+    } finally {
+      setSubmittingMerge(false);
+    }
+  };
+
+  const openMasterIssueModal = async (masterIssueId: string) => {
+    setSelectedMasterIssueId(masterIssueId);
+    setMasterIssueModalOpen(true);
+    setLoadingMasterIssue(true);
+    try {
+      const data = await getMasterIssue(masterIssueId);
+      setMasterIssueDetails(data);
+    } catch (err: any) {
+      toast.error('Failed to load Master Issue group.');
+    } finally {
+      setLoadingMasterIssue(false);
+    }
+  };
+
+  const handleUnmergeReport = async (reportId: string) => {
+    if (!confirm('Are you sure you want to separate this report from the Master Issue? It will be restored as an independent complaint.')) {
+      return;
+    }
+    setUnmergingId(reportId);
+    try {
+      await unmergeComplaint(reportId, 'Admin unmerged report from Master Issue registry');
+      toast.success('Report successfully unmerged from Master Issue.');
+      if (selectedMasterIssueId) {
+        const refreshed = await getMasterIssue(selectedMasterIssueId);
+        setMasterIssueDetails(refreshed);
+      }
+      fetchComplaintsList();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.detail || 'Failed to separate report.');
+    } finally {
+      setUnmergingId(null);
+    }
+  };
+
   const handleDelete = async (id: string) => {
     if (!confirm('Are you sure you want to permanently delete this complaint?')) return;
     try {
@@ -162,12 +268,12 @@ export const AllComplaintsPage: React.FC = () => {
       <div>
         <h1 className="text-2xl font-black text-white">Central Complaint Registry</h1>
         <p className="text-xs text-slate-400">
-          Review, assign, escalate, and resolve citizen issues across all municipal domains.
+          Review, assign, escalate, merge duplicates into Master Issues, and resolve citizen issues across all municipal domains.
         </p>
       </div>
 
       {/* Filter Bar */}
-      <div className="bg-[#0a1628] p-4 rounded-xl border border-navy-700/80 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3">
+      <div className="bg-[#0a1628] p-4 rounded-xl border border-navy-700/80 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-6 gap-3">
         <form onSubmit={handleSearchSubmit}>
           <Input
             placeholder="Search title, ID..."
@@ -222,17 +328,16 @@ export const AllComplaintsPage: React.FC = () => {
         />
 
         <Select
-          value={priorityFilter}
+          value={duplicateFilter}
           onChange={(e) => {
-            setPriorityFilter(e.target.value);
+            setDuplicateFilter(e.target.value);
             setPage(0);
           }}
-          placeholder="All Priorities"
+          placeholder="All Duplicate Status"
           options={[
-            { value: 'low', label: 'Low' },
-            { value: 'medium', label: 'Medium' },
-            { value: 'high', label: 'High' },
-            { value: 'critical', label: 'Critical' },
+            { value: '', label: 'All Cases' },
+            { value: 'duplicates', label: '👥 Potential Duplicates' },
+            { value: 'master_issues', label: '🔗 Grouped Master Issues' },
           ]}
         />
 
@@ -256,12 +361,12 @@ export const AllComplaintsPage: React.FC = () => {
           <table className="w-full text-left text-sm text-slate-300">
             <thead className="bg-[#0a1628] text-xs uppercase text-slate-400 font-semibold tracking-wider border-b border-navy-700">
               <tr>
-                <th className="px-5 py-3.5">ID & Title</th>
+                <th className="px-5 py-3.5">Report ID & Title</th>
                 <th className="px-5 py-3.5">Category</th>
                 <th className="px-5 py-3.5">Priority</th>
                 <th className="px-5 py-3.5">Status</th>
-                <th className="px-5 py-3.5">Department</th>
-                <th className="px-5 py-3.5">SLA / Date</th>
+                <th className="px-5 py-3.5">Department & Staff</th>
+                <th className="px-5 py-3.5">Smart Identity / Duplicates</th>
                 <th className="px-5 py-3.5 text-right">Actions</th>
               </tr>
             </thead>
@@ -277,7 +382,7 @@ export const AllComplaintsPage: React.FC = () => {
                     <td className="px-5 py-4"><div className="h-4 w-16 bg-navy-700 rounded"></div></td>
                     <td className="px-5 py-4"><div className="h-4 w-20 bg-navy-700 rounded"></div></td>
                     <td className="px-5 py-4"><div className="h-4 w-28 bg-navy-700 rounded"></div></td>
-                    <td className="px-5 py-4"><div className="h-4 w-20 bg-navy-700 rounded"></div></td>
+                    <td className="px-5 py-4"><div className="h-4 w-24 bg-navy-700 rounded"></div></td>
                     <td className="px-5 py-4 text-right"><div className="h-4 w-16 bg-navy-700 rounded ml-auto"></div></td>
                   </tr>
                 ))
@@ -308,9 +413,9 @@ export const AllComplaintsPage: React.FC = () => {
                   return (
                     <tr key={c.id} className="hover:bg-navy-800/40 transition-colors">
                       <td className="px-5 py-4">
-                        <div className="flex items-center space-x-2">
-                          <span className="font-mono text-xs text-slate-400 font-bold">
-                            {c.complaint_id}
+                        <div className="flex items-center space-x-2 flex-wrap gap-y-1">
+                          <span className="font-mono text-xs text-emerald-400 font-bold">
+                            #{c.report_id || c.complaint_id}
                           </span>
                           {c.is_escalated && (
                             <button
@@ -325,11 +430,6 @@ export const AllComplaintsPage: React.FC = () => {
                               ESCALATED
                             </button>
                           )}
-                          {c.is_duplicate && (
-                            <span className="text-[10px] bg-amber-500/20 text-amber-400 border border-amber-500/30 px-1.5 py-0.2 rounded font-bold">
-                              DUP
-                            </span>
-                          )}
                           {overdue && (
                             <span className="text-[10px] bg-red-500/20 text-red-400 border border-red-500/30 px-1.5 py-0.2 rounded font-bold">
                               OVERDUE
@@ -337,6 +437,7 @@ export const AllComplaintsPage: React.FC = () => {
                           )}
                         </div>
                         <p className="text-white font-semibold truncate max-w-xs">{c.title}</p>
+                        <p className="text-[11px] text-slate-500">Filed by: {c.citizen_name}</p>
                       </td>
                       <td className="px-5 py-4 text-xs text-slate-300">
                         {categoryLabel(c.category)}
@@ -350,15 +451,54 @@ export const AllComplaintsPage: React.FC = () => {
                         <Badge className={statusColor(c.status)}>{statusLabel(c.status)}</Badge>
                       </td>
                       <td className="px-5 py-4 text-xs text-slate-300">
-                        {c.department_name || (
-                          <span className="text-slate-500 italic">Unassigned</span>
-                        )}
+                        <div className="font-medium text-white">{c.department_name || <span className="text-slate-500 italic">Unassigned</span>}</div>
+                        <div className="text-[11px] text-slate-400">
+                          {c.assigned_to_name ? `Officer: ${c.assigned_to_name}` : <span className="text-amber-400">Unclaimed</span>}
+                        </div>
                       </td>
                       <td className="px-5 py-4 text-xs">
-                        <div className="text-slate-400">{formatDate(c.created_at)}</div>
+                        <div className="space-y-1">
+                          {c.master_issue_id ? (
+                            <button
+                              onClick={() => openMasterIssueModal(c.master_issue_id!)}
+                              className="inline-flex items-center gap-1 text-[11px] text-purple-300 bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 px-2 py-0.5 rounded-full font-bold transition-all"
+                            >
+                              <Layers className="w-3 h-3 text-purple-400" />
+                              <span>{c.master_issue_id}</span>
+                            </button>
+                          ) : c.is_duplicate ? (
+                            <button
+                              onClick={() => openDuplicateReviewModal(c)}
+                              className="inline-flex items-center gap-1 text-[11px] text-amber-300 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 px-2 py-0.5 rounded-full font-bold transition-all"
+                              title="Click to Review and Merge Duplicate"
+                            >
+                              <Copy className="w-3 h-3 text-amber-400" />
+                              <span>
+                                {c.duplicate_confidence ? `${Math.round(c.duplicate_confidence * 100)}% Match` : 'Potential Dup'}
+                              </span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-500">Independent Case</span>
+                          )}
+
+                          {c.citizen_unique_id && (
+                            <div className="text-[10px] font-mono text-slate-500">
+                              {c.citizen_unique_id}
+                            </div>
+                          )}
+                        </div>
                       </td>
                       <td className="px-5 py-4 text-right">
                         <div className="flex items-center justify-end space-x-1.5">
+                          {c.is_duplicate && !c.master_issue_id && (
+                            <button
+                              onClick={() => openDuplicateReviewModal(c)}
+                              title="Review & Merge Duplicate"
+                              className="p-1.5 rounded-lg text-amber-400 hover:bg-amber-500/10 transition-colors"
+                            >
+                              <Copy className="w-4 h-4" />
+                            </button>
+                          )}
                           <button
                             onClick={() => openAssignModal(c)}
                             title="Assign Department/Staff"
@@ -418,6 +558,181 @@ export const AllComplaintsPage: React.FC = () => {
           </div>
         </div>
       </Card>
+
+      {/* Duplicate Review & Merge Modal */}
+      <Modal
+        isOpen={mergeModalOpen}
+        onClose={() => setMergeModalOpen(false)}
+        title="Admin Duplicate Review & Merge Interface"
+      >
+        {duplicateTarget && (
+          <div className="space-y-4">
+            <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-xs space-y-1">
+              <div className="flex items-center justify-between text-amber-300 font-bold">
+                <span className="flex items-center gap-1.5">
+                  <Copy className="w-4 h-4 text-amber-400" />
+                  Similarity Match Review
+                </span>
+                <span className="px-2 py-0.5 rounded bg-amber-500/20 text-[11px]">
+                  {Math.round((duplicateTarget.duplicate_confidence || 0.7) * 100)}% Confidence
+                </span>
+              </div>
+              <p className="text-slate-300">
+                Multi-factor algorithm detected proximity (within 150m), matching category, and high text similarity between these complaints.
+              </p>
+            </div>
+
+            {/* Side-by-side comparison */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="p-3 bg-navy-800 rounded-xl border border-navy-700 space-y-1">
+                <div className="flex justify-between items-center border-b border-navy-700/60 pb-1">
+                  <span className="font-bold text-amber-400">Candidate Duplicate Report</span>
+                  <span className="font-mono text-slate-400">#{duplicateTarget.complaint_id}</span>
+                </div>
+                <p className="font-semibold text-white pt-1">{duplicateTarget.title}</p>
+                <p className="text-slate-400 line-clamp-3">{duplicateTarget.description}</p>
+                <div className="pt-2 text-[11px] text-slate-500 space-y-0.5">
+                  <p>Citizen: {duplicateTarget.citizen_name}</p>
+                  <p>Location: {duplicateTarget.location_address || 'Coordinates set'}</p>
+                  <p>Date: {formatDate(duplicateTarget.created_at)}</p>
+                </div>
+              </div>
+
+              <div className="p-3 bg-navy-800 rounded-xl border border-navy-700 space-y-1">
+                <div className="flex justify-between items-center border-b border-navy-700/60 pb-1">
+                  <span className="font-bold text-emerald-400">Matched Primary Case</span>
+                  <span className="font-mono text-slate-400">#{duplicateTarget.duplicate_of || 'Target'}</span>
+                </div>
+                {loadingMatch ? (
+                  <p className="text-slate-500 py-4 text-center">Loading matched case details...</p>
+                ) : matchedPrimary ? (
+                  <>
+                    <p className="font-semibold text-white pt-1">{matchedPrimary.title}</p>
+                    <p className="text-slate-400 line-clamp-3">{matchedPrimary.description}</p>
+                    <div className="pt-2 text-[11px] text-slate-500 space-y-0.5">
+                      <p>Citizen: {matchedPrimary.citizen_name}</p>
+                      <p>Location: {matchedPrimary.location_address || 'Coordinates set'}</p>
+                      <p>Date: {formatDate(matchedPrimary.created_at)}</p>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-slate-400 py-2">
+                    Primary Report #{duplicateTarget.duplicate_of} will anchor the Master Issue group.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Consolidation Reason / Administrative Note
+              </label>
+              <input
+                type="text"
+                value={mergeReason}
+                onChange={(e) => setMergeReason(e.target.value)}
+                className="w-full bg-navy-800 border border-navy-600 rounded-lg p-2.5 text-xs text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div className="flex justify-between items-center pt-3 border-t border-navy-700">
+              <Button variant="ghost" onClick={() => setMergeModalOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                loading={submittingMerge}
+                icon={<Layers className="w-4 h-4" />}
+                onClick={handleMergeSubmit}
+              >
+                Confirm Merge into Master Issue
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Master Issue Details & Linked Reports Modal */}
+      <Modal
+        isOpen={masterIssueModalOpen}
+        onClose={() => setMasterIssueModalOpen(false)}
+        title={`Master Issue Registry #${selectedMasterIssueId}`}
+      >
+        <div className="space-y-4">
+          {masterIssueDetails && (
+            <div className="p-3 bg-purple-500/10 border border-purple-500/30 rounded-xl text-xs space-y-1">
+              <div className="flex items-center justify-between text-purple-300 font-bold">
+                <span className="flex items-center gap-1.5 font-mono">
+                  <Layers className="w-4 h-4 text-purple-400" />
+                  #{masterIssueDetails.master_issue_id}
+                </span>
+                <Badge className={statusColor(masterIssueDetails.status)}>
+                  {statusLabel(masterIssueDetails.status)}
+                </Badge>
+              </div>
+              <p className="text-white font-semibold text-sm">{masterIssueDetails.title}</p>
+              <p className="text-slate-300">
+                Primary Anchor Case: #{masterIssueDetails.primary_complaint_id} • Total Linked Citizen Reports: {masterIssueDetails.total_reports}
+              </p>
+            </div>
+          )}
+
+          <div>
+            <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider mb-2">
+              All Consolidated Citizen Reports
+            </h4>
+
+            {loadingMasterIssue ? (
+              <div className="p-6 flex justify-center"><LoadingSpinner size="md" /></div>
+            ) : masterIssueDetails?.reports && masterIssueDetails.reports.length > 0 ? (
+              <div className="space-y-2 max-h-72 overflow-y-auto">
+                {masterIssueDetails.reports.map((rep) => (
+                  <div
+                    key={rep.id}
+                    className="p-3 bg-navy-800 rounded-lg border border-navy-700 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-emerald-400 font-bold">#{rep.complaint_id}</span>
+                        <span className="text-slate-400">{formatDate(rep.created_at)}</span>
+                      </div>
+                      <p className="text-white font-medium truncate max-w-sm">{rep.title}</p>
+                      <p className="text-[11px] text-slate-500">Citizen: {rep.citizen_name} ({rep.citizen_unique_id || 'Registered'})</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => navigate(`/complaints/${rep.id}`)}
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="text-red-400 border-red-500/40 hover:bg-red-500/10 text-[11px]"
+                        disabled={unmergingId === rep.id}
+                        loading={unmergingId === rep.id}
+                        onClick={() => handleUnmergeReport(rep.id)}
+                      >
+                        Unmerge
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-400 py-3 text-center">No reports attached.</p>
+            )}
+          </div>
+
+          <div className="flex justify-end pt-3 border-t border-navy-700">
+            <Button variant="secondary" onClick={() => setMasterIssueModalOpen(false)}>
+              Close
+            </Button>
+          </div>
+        </div>
+      </Modal>
 
       {/* Assignment Modal */}
       <Modal

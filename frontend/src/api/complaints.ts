@@ -1,5 +1,5 @@
 import apiClient from './client';
-import { Complaint, MapPoint } from '../types';
+import { Complaint, MapPoint, ComplaintAssignment, MasterIssue, DuplicateCheckResult } from '../types';
 
 export interface ComplaintFilters {
   status?: string;
@@ -9,6 +9,8 @@ export interface ComplaintFilters {
   search?: string;
   my_complaints?: boolean;
   is_escalated?: boolean;
+  is_duplicate?: boolean;
+  master_issue_id?: string;
   skip?: number;
   limit?: number;
 }
@@ -20,10 +22,25 @@ export interface ComplaintsResponse {
   limit: number;
 }
 
-export const createComplaint = async (formData: FormData): Promise<Complaint> => {
+export const createComplaint = async (
+  formData: FormData,
+  onUploadProgress?: (progressEvent: any) => void
+): Promise<Complaint> => {
   const response = await apiClient.post<Complaint>('/complaints/', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
+    onUploadProgress,
   });
+  return response.data;
+};
+
+export const checkDuplicate = async (data: {
+  title: string;
+  description: string;
+  category: string;
+  location_lat?: number | null;
+  location_lng?: number | null;
+}): Promise<DuplicateCheckResult> => {
+  const response = await apiClient.post<DuplicateCheckResult>('/complaints/check-duplicate', data);
   return response.data;
 };
 
@@ -47,6 +64,40 @@ export const getComplaints = async (params: ComplaintFilters = {}): Promise<Comp
 
 export const getComplaint = async (id: string): Promise<Complaint> => {
   const response = await apiClient.get<Complaint>(`/complaints/${id}`);
+  return response.data;
+};
+
+export const claimComplaint = async (id: string): Promise<Complaint> => {
+  const response = await apiClient.post<Complaint>(`/complaints/${id}/claim`);
+  return response.data;
+};
+
+export const getComplaintAssignments = async (id: string): Promise<ComplaintAssignment[]> => {
+  const response = await apiClient.get<ComplaintAssignment[]>(`/complaints/${id}/assignments`);
+  return response.data;
+};
+
+export const mergeComplaints = async (
+  primaryId: string,
+  secondaryIds: string[],
+  reason?: string
+): Promise<Complaint> => {
+  const response = await apiClient.post<Complaint>(`/complaints/${primaryId}/merge`, {
+    secondary_complaint_ids: secondaryIds,
+    reason: reason || 'Identified as duplicate physical issue',
+  });
+  return response.data;
+};
+
+export const unmergeComplaint = async (id: string, reason?: string): Promise<Complaint> => {
+  const response = await apiClient.post<Complaint>(`/complaints/${id}/unmerge`, {
+    reason: reason || 'Separated from Master Issue',
+  });
+  return response.data;
+};
+
+export const getMasterIssue = async (masterIssueId: string): Promise<MasterIssue> => {
+  const response = await apiClient.get<MasterIssue>(`/complaints/master-issues/${masterIssueId}`);
   return response.data;
 };
 

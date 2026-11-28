@@ -32,7 +32,7 @@ import threading
 import requests
 
 # Allow configuring the server URL via env or CLI arg
-BASE = os.getenv("TEST_BASE_URL", "http://localhost:8765")
+BASE = os.getenv("TEST_BASE_URL", "http://localhost:8000")
 if len(sys.argv) > 1:
     BASE = sys.argv[1]
 

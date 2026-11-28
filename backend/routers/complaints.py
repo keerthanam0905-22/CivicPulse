@@ -427,6 +427,33 @@ async def create_complaint(
     return build_complaint_out(new_complaint, db=db)
 
 
+@router.post("/check-duplicate", response_model=schemas.DuplicateCheckResponse)
+def check_duplicate(
+    req: schemas.DuplicateCheckRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    """
+    Real-time multi-factor duplicate detection pre-check for citizen submission flow.
+    Calculates proximity (<=150m) and n-gram/Jaccard text similarity against existing open reports.
+    """
+    is_dup, dup_of, dup_conf = detect_potential_duplicate(
+        db, req.title, req.description, req.category, req.location_lat, req.location_lng
+    )
+    matching = None
+    if is_dup and dup_of:
+        match_record = db.query(models.Complaint).filter(models.Complaint.complaint_id == dup_of).first()
+        if match_record:
+            matching = build_complaint_out(match_record, db=db)
+
+    return schemas.DuplicateCheckResponse(
+        is_duplicate=is_dup,
+        duplicate_of=dup_of,
+        duplicate_confidence=dup_conf,
+        matching_complaint=matching,
+    )
+
+
 @router.get("/map/points", response_model=List[schemas.MapPoint])
 def get_map_points(
     db: Session = Depends(get_db),
@@ -489,6 +516,8 @@ def list_complaints(
     search: Optional[str] = Query(None),
     my_complaints: bool = Query(False),
     is_escalated: Optional[bool] = Query(None),
+    is_duplicate: Optional[bool] = Query(None),
+    master_issue_id: Optional[str] = Query(None),
     skip: int = 0,
     limit: int = 50,
 ):
@@ -503,6 +532,12 @@ def list_complaints(
 
     if is_escalated is not None and isinstance(is_escalated, bool):
         q = q.filter(models.Complaint.is_escalated == is_escalated)
+
+    if is_duplicate is not None and isinstance(is_duplicate, bool):
+        q = q.filter(models.Complaint.is_duplicate == is_duplicate)
+
+    if master_issue_id and isinstance(master_issue_id, str):
+        q = q.filter(models.Complaint.master_issue_id == master_issue_id)
 
     if status and isinstance(status, str):
         try:

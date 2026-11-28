@@ -107,9 +107,16 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
           </div>
           <div className="overflow-hidden flex-1">
             <p className="text-sm font-semibold text-white truncate">{user?.full_name}</p>
-            <span className="inline-block text-[11px] font-medium text-emerald-400 capitalize px-1.5 py-0.2 bg-emerald-500/10 rounded">
-              {user?.role}
-            </span>
+            <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+              <span className="inline-block text-[11px] font-medium text-emerald-400 capitalize px-1.5 py-0.2 bg-emerald-500/10 rounded">
+                {user?.role}
+              </span>
+              {user?.citizen_id && (
+                <span className="text-[10px] font-mono font-bold text-slate-300 bg-navy-900 border border-navy-700 px-1.5 py-0.2 rounded" title="Unique Citizen ID">
+                  {user.citizen_id}
+                </span>
+              )}
+            </div>
           </div>
         </div>
 

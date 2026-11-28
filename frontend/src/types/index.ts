@@ -5,6 +5,7 @@ export type Category = 'road_damage' | 'water_supply' | 'electricity' | 'sanitat
 
 export interface User {
   id: string;
+  citizen_id?: string;
   email: string;
   full_name: string;
   role: Role;
@@ -12,6 +13,57 @@ export interface User {
   phone: string | null;
   is_active: boolean;
   created_at: string;
+}
+
+export interface ComplaintMedia {
+  id: string;
+  complaint_id: string;
+  media_type: 'image' | 'video';
+  file_url: string;
+  thumbnail_url?: string | null;
+  storage_key?: string | null;
+  original_filename?: string | null;
+  file_size?: number | null;
+  mime_type?: string | null;
+  duration_seconds?: number | null;
+  status: 'pending' | 'ready' | 'failed';
+  error_message?: string | null;
+  created_at: string;
+}
+
+export interface ComplaintAssignment {
+  id: string;
+  complaint_id: string;
+  assigned_by?: string | null;
+  assigned_by_name?: string | null;
+  previous_department_id?: string | null;
+  previous_department_name?: string | null;
+  new_department_id: string;
+  new_department_name?: string | null;
+  previous_assigned_to?: string | null;
+  previous_assigned_to_name?: string | null;
+  new_assigned_to?: string | null;
+  new_assigned_to_name?: string | null;
+  action_type: 'auto_routed' | 'admin_assigned' | 'staff_claimed' | 'reassigned';
+  notes?: string | null;
+  created_at: string;
+}
+
+export interface MasterIssue {
+  master_issue_id: string;
+  primary_complaint_id: string;
+  title: string;
+  category: Category;
+  status: ComplaintStatus;
+  total_reports: number;
+  reports: Complaint[];
+}
+
+export interface DuplicateCheckResult {
+  is_duplicate: boolean;
+  duplicate_of?: string | null;
+  duplicate_confidence?: number | null;
+  matching_complaint?: Complaint | null;
 }
 
 export interface Department {
@@ -26,6 +78,9 @@ export interface Department {
 export interface Complaint {
   id: string;
   complaint_id: string;
+  report_id?: string;
+  master_issue_id?: string | null;
+  citizen_unique_id?: string | null;
   title: string;
   description: string;
   category: Category;
@@ -47,11 +102,15 @@ export interface Complaint {
   sla_deadline: string | null;
   is_duplicate: boolean;
   duplicate_of: string | null;
+  duplicate_confidence?: number | null;
   is_escalated?: boolean;
   upvotes: number;
   views: number;
   updates_history?: ComplaintUpdate[];
   escalations?: Escalation[];
+  media_attachments?: ComplaintMedia[];
+  assignment_history?: ComplaintAssignment[];
+  merged_reports_count?: number;
 }
 
 export interface Escalation {

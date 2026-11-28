@@ -234,6 +234,22 @@ class MasterIssueOut(BaseModel):
     reports: List[ComplaintOut] = []
 
 
+class DuplicateCheckRequest(BaseModel):
+    title: str
+    description: str
+    category: ComplaintCategory
+    location_lat: Optional[float] = None
+    location_lng: Optional[float] = None
+
+
+class DuplicateCheckResponse(BaseModel):
+    is_duplicate: bool
+    duplicate_of: Optional[str] = None
+    duplicate_confidence: Optional[float] = None
+    matching_complaint: Optional[ComplaintOut] = None
+
+
+
 class ComplaintsListOut(BaseModel):
     items: List[ComplaintOut]
     total: int
